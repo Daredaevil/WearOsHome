@@ -44,6 +44,9 @@ fun OrbitCanvas(
     var interactionJob by remember { mutableStateOf<Job?>(null) }
     var spinVelocity by remember { mutableFloatStateOf(0f) }
     
+    var collisionTrigger by remember { mutableIntStateOf(0) }
+    val lastCollisionSlot = remember { mutableIntStateOf(-1) }
+
     fun resetInactivityTimer() {
         isInteracting = true
         interactionJob?.cancel()
@@ -51,6 +54,16 @@ fun OrbitCanvas(
             delay(4000)
             isInteracting = false
             spinVelocity = 0f
+        }
+    }
+
+    LaunchedEffect(rotationOffset.value) {
+        val step = OrbitLayoutEngine.getAngleStep()
+        val activeSlotAtPortal = ( (OrbitLayoutEngine.PORTAL_ANGLE - rotationOffset.value) / step).roundToInt()
+        
+        if (activeSlotAtPortal != lastCollisionSlot.intValue) {
+            collisionTrigger++
+            lastCollisionSlot.intValue = activeSlotAtPortal
         }
     }
 
@@ -123,7 +136,7 @@ fun OrbitCanvas(
             // 1. Static App Drawer (Portal) at 6 o'clock
             Box(
                 modifier = Modifier.graphicsLayer {
-                    val r = animatedRadius // state value
+                    val r = animatedRadius 
                     val radiusPx = r.toPx()
                     val portalAngle = OrbitLayoutEngine.PORTAL_ANGLE
                     translationX = radiusPx * cos(portalAngle)
@@ -131,7 +144,10 @@ fun OrbitCanvas(
                     alpha = visibilityAlpha
                 }
             ) {
-                DrawerNode(spinVelocity = spinVelocity)
+                DrawerNode(
+                    spinVelocity = spinVelocity,
+                    collisionTrigger = collisionTrigger
+                )
             }
 
             // 2. The App Ring
@@ -171,6 +187,7 @@ private fun OrbitNodeWrapper(
     density: Float
 ) {
     val proximity = OrbitLayoutEngine.calculateFocusProximity(angle)
+    val portalProximity = OrbitLayoutEngine.calculatePortalProximity(angle)
     val isFocused = proximity > 0.8f
 
     Box(
@@ -179,16 +196,35 @@ private fun OrbitNodeWrapper(
             .graphicsLayer {
                 val radiusPx = currentRadiusDp.toPx()
                 
-                translationX = radiusPx * cos(angle)
-                translationY = radiusPx * sin(angle)
+                // Base Orbit Position
+                var tx = radiusPx * cos(angle)
+                var ty = radiusPx * sin(angle)
                 
-                val baseScale = lerp(0.85f, 1.2f, proximity)
-                scaleX = alpha * baseScale
-                scaleY = alpha * baseScale
-                this.alpha = alpha * lerp(0.7f, 1.0f, proximity)
+                // Depth Effect: As apps approach portal center, they "sink" towards it
+                if (portalProximity > 0f) {
+                    val portalTx = radiusPx * cos(OrbitLayoutEngine.PORTAL_ANGLE)
+                    val portalTy = radiusPx * sin(OrbitLayoutEngine.PORTAL_ANGLE)
+                    
+                    // Converge towards portal center
+                    tx = lerp(tx, portalTx, portalProximity * 0.5f)
+                    ty = lerp(ty, portalTy, portalProximity * 0.5f)
+                }
+
+                translationX = tx
+                translationY = ty
                 
-                rotationY = (translationX / (OrbitLayoutEngine.RADIUS.toPx())) * 15f
-                rotationX = -(translationY / (OrbitLayoutEngine.RADIUS.toPx())) * 15f
+                // 1. Perspective Depth: Sinking into Z-10
+                val portalDepthScale = 1f - (portalProximity * 0.95f) 
+                val focusScale = lerp(1f, 1.25f, proximity)
+                
+                scaleX = alpha * portalDepthScale * focusScale
+                scaleY = alpha * portalDepthScale * focusScale
+                this.alpha = alpha * (1f - (portalProximity * 0.8f)) * lerp(0.7f, 1.0f, proximity)
+                
+                // 2. 3D "Dipping" effect
+                rotationX = -(translationY / radiusPx) * 15f + (portalProximity * 50f)
+                rotationY = (translationX / radiusPx) * 15f
+                
                 cameraDistance = 12f * density
             }
     ) {
