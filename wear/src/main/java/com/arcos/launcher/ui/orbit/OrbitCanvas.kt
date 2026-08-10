@@ -33,6 +33,7 @@ import kotlin.math.sin
 fun OrbitCanvas(
     apps: List<InstalledApp>,
     onAppClick: (InstalledApp) -> Unit,
+    onDrawerClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val rotationOffset = remember { Animatable(0f) }
@@ -133,7 +134,6 @@ fun OrbitCanvas(
         CenterClock(isMinimal = isInteracting)
 
         if (visibilityAlpha > 0.01f) {
-            // 1. Static App Drawer (Portal) at 6 o'clock
             Box(
                 modifier = Modifier.graphicsLayer {
                     val r = animatedRadius 
@@ -146,11 +146,11 @@ fun OrbitCanvas(
             ) {
                 DrawerNode(
                     spinVelocity = spinVelocity,
-                    collisionTrigger = collisionTrigger
+                    collisionTrigger = collisionTrigger,
+                    onClick = onDrawerClick
                 )
             }
 
-            // 2. The App Ring
             val step = OrbitLayoutEngine.getAngleStep()
             val baseIndexOffset = -(rotationOffset.value / step).roundToInt()
             
@@ -196,16 +196,13 @@ private fun OrbitNodeWrapper(
             .graphicsLayer {
                 val radiusPx = currentRadiusDp.toPx()
                 
-                // Base Orbit Position
                 var tx = radiusPx * cos(angle)
                 var ty = radiusPx * sin(angle)
                 
-                // Depth Effect: As apps approach portal center, they "sink" towards it
                 if (portalProximity > 0f) {
                     val portalTx = radiusPx * cos(OrbitLayoutEngine.PORTAL_ANGLE)
                     val portalTy = radiusPx * sin(OrbitLayoutEngine.PORTAL_ANGLE)
                     
-                    // Converge towards portal center
                     tx = lerp(tx, portalTx, portalProximity * 0.5f)
                     ty = lerp(ty, portalTy, portalProximity * 0.5f)
                 }
@@ -213,7 +210,6 @@ private fun OrbitNodeWrapper(
                 translationX = tx
                 translationY = ty
                 
-                // 1. Perspective Depth: Sinking into Z-10
                 val portalDepthScale = 1f - (portalProximity * 0.95f) 
                 val focusScale = lerp(1f, 1.25f, proximity)
                 
@@ -221,7 +217,6 @@ private fun OrbitNodeWrapper(
                 scaleY = alpha * portalDepthScale * focusScale
                 this.alpha = alpha * (1f - (portalProximity * 0.8f)) * lerp(0.7f, 1.0f, proximity)
                 
-                // 2. 3D "Dipping" effect
                 rotationX = -(translationY / radiusPx) * 15f + (portalProximity * 50f)
                 rotationY = (translationX / radiusPx) * 15f
                 
