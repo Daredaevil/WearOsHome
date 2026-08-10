@@ -2,7 +2,6 @@ package com.arcos.launcher.ui.orbit
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -23,6 +22,7 @@ import com.arcos.launcher.data.model.InstalledApp
 import com.arcos.launcher.ui.common.AppIcon
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 @Composable
 fun PlanetAppDrawer(
@@ -37,24 +37,24 @@ fun PlanetAppDrawer(
     val density = LocalDensity.current
     val screenWidthPx = with(density) { config.screenWidthDp.dp.toPx() }
 
-    // 1. Diamond Focus Constants (from the stable 4-column build)
+    // 1. Tactical Refinement for 4-in-Center + 12-in-Ring
     val columns = 4
-    val iconBaseSize = 72.dp 
-    val spacing = 76.dp 
+    val iconBaseSize = 64.dp // Reduced from 72.dp for better ring fit
+    val spacing = 70.dp 
     val spacingPx = with(density) { spacing.toPx() }
 
-    // 2. Square Grid Calculation
     val appPositions = remember(apps) {
         val positions = mutableListOf<Offset>()
         if (apps.isEmpty()) return@remember positions
         
+        val rowCount = (apps.size + columns - 1) / columns
         apps.forEachIndexed { index, _ ->
             val row = index / columns
             val col = index % columns
             
-            // Center the grid so the intersection of central 4 icons is at (0,0)
-            val x = (col - (columns - 1) / 2f) * spacingPx
-            val y = (row - (apps.size / columns) / 2f) * spacingPx
+            // Grid centered at the 2x2 intersection
+            val x = (col - 1.5f) * spacingPx
+            val y = (row - (rowCount / 2f) + 0.5f) * spacingPx
             
             positions.add(Offset(x, y))
         }
@@ -78,15 +78,16 @@ fun PlanetAppDrawer(
             val app = apps[index]
             val currentPos = basePos + scrollOffset.value
             
-            // 3. Diamond Proximity Math (Manhattan)
-            val manhattanDist = abs(currentPos.x) + abs(currentPos.y)
-            val maxDist = screenWidthPx * 0.75f
+            // 2. Proximity and Ring Physics
+            val dist = sqrt(currentPos.x * currentPos.x + currentPos.y * currentPos.y)
+            val maxDist = screenWidthPx * 0.7f
             
-            // Focus Plateau for 2x2
-            val plateauRadius = spacingPx * 0.6f
-            val adjustedDist = (manhattanDist - plateauRadius).coerceAtLeast(0f)
-            val proximity = (1f - (adjustedDist / maxDist)).coerceIn(0f, 1f)
-            val focusCurve = proximity * proximity
+            // Manhattan distance defines the 2x2 focus diamond
+            val manhattanDist = abs(currentPos.x) + abs(currentPos.y)
+            val focusPlateau = spacingPx * 0.7f
+            val focusWeight = (1f - ( (manhattanDist - focusPlateau) / (spacingPx * 1.2f) )).coerceIn(0f, 1f)
+            
+            val proximity = (1f - (dist / maxDist)).coerceIn(0f, 1f)
 
             key(app.packageName) {
                 Box(
@@ -98,27 +99,31 @@ fun PlanetAppDrawer(
                             ) 
                         }
                         .graphicsLayer {
-                            // 4. Perspective depth simulation
-                            val scale = lerp(0.35f, 1.15f, focusCurve)
+                            // 3. Trimmed Scaling
+                            // Focus apps scale to 1.1x (was 1.15), neighbors to 0.5x (was 0.45)
+                            val scale = lerp(0.52f, 1.08f, focusWeight)
                             scaleX = scale
                             scaleY = scale
                             
-                            alpha = lerp(0.1f, 1.0f, proximity * 1.5f).coerceIn(0f, 1f)
+                            // 4. Aggressive Ring Convergence
+                            // Pull peripheral icons harder toward center to fit all 12 in the "crust"
+                            val convergence = lerp(0.82f, 1.0f, focusWeight)
+                            translationX = (currentPos.x * convergence) - currentPos.x
+                            translationY = (currentPos.y * convergence) - currentPos.y
+
+                            // Fade curve adjusted to reveal corner icons
+                            alpha = (proximity * 2.8f).coerceIn(0f, 1f)
                             
-                            rotationX = -(currentPos.y / maxDist) * 35f
-                            rotationY = (currentPos.x / maxDist) * 35f
+                            // Subtle Rolling Perspective
+                            rotationX = -(currentPos.y / maxDist) * 25f
+                            rotationY = (currentPos.x / maxDist) * 25f
                             
-                            cameraDistance = 10f * density.density
+                            cameraDistance = 12f * density.density
                         }
                         .size(iconBaseSize)
-                        .clip(MaterialTheme.shapes.extraLarge)
-                        .background(
-                            MaterialTheme.colorScheme.surfaceContainer.copy(
-                                alpha = lerp(0.4f, 1.0f, proximity)
-                            )
-                        )
+                        .clip(androidx.compose.foundation.shape.CircleShape)
                         .clickable { onAppClick(app) }
-                        .padding(12.dp),
+                        .padding(2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     AppIcon(
