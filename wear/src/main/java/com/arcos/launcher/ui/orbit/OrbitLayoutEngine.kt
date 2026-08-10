@@ -14,7 +14,8 @@ object OrbitLayoutEngine {
     // Number of visual slots for apps (excluding the portal icon)
     const val SLOTS_PER_RING = 10 
     
-    val RADIUS: Dp = 82.dp
+    // Radius of the app ring, expanded for clock breathing room
+    val RADIUS: Dp = 96.dp
     
     fun getAngleStep(): Float = (2 * PI.toFloat()) / SLOTS_PER_RING
 

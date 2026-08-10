@@ -3,9 +3,11 @@ package com.arcos.launcher.ui.orbit
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,9 +27,7 @@ import com.arcos.launcher.ui.clock.CenterClock
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.cos
-import kotlin.math.roundToInt
-import kotlin.math.sin
+import kotlin.math.*
 
 @Composable
 fun OrbitCanvas(
@@ -40,47 +40,50 @@ fun OrbitCanvas(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val config = LocalConfiguration.current
+    val count = apps.size
     
+    // Inactivity State
     var isInteracting by remember { mutableStateOf(false) }
     var interactionJob by remember { mutableStateOf<Job?>(null) }
-    var spinVelocity by remember { mutableFloatStateOf(0f) }
     
-    var collisionTrigger by remember { mutableIntStateOf(0) }
-    val lastCollisionSlot = remember { mutableIntStateOf(-1) }
+    // Tracks accumulated angle for the "O" gesture trigger
+    var accumulatedTriggerAngle by remember { mutableFloatStateOf(0f) }
 
     fun resetInactivityTimer() {
         isInteracting = true
         interactionJob?.cancel()
         interactionJob = scope.launch {
-            delay(4000)
+            delay(9000) 
             isInteracting = false
-            spinVelocity = 0f
+            accumulatedTriggerAngle = 0f
         }
     }
 
-    LaunchedEffect(rotationOffset.value) {
-        val step = OrbitLayoutEngine.getAngleStep()
-        val activeSlotAtPortal = ( (OrbitLayoutEngine.PORTAL_ANGLE - rotationOffset.value) / step).roundToInt()
-        
-        if (activeSlotAtPortal != lastCollisionSlot.intValue) {
-            collisionTrigger++
-            lastCollisionSlot.intValue = activeSlotAtPortal
-        }
+    fun dismissRing() {
+        isInteracting = false
+        interactionJob?.cancel()
+        accumulatedTriggerAngle = 0f
     }
 
-    val animatedRadius by animateDpAsState(
-        targetValue = if (isInteracting) OrbitLayoutEngine.RADIUS else 220.dp,
+    val animatedRadius = animateDpAsState(
+        targetValue = if (isInteracting) OrbitLayoutEngine.RADIUS else 240.dp,
         animationSpec = spring(
-            dampingRatio = if (isInteracting) 0.6f else Spring.DampingRatioNoBouncy,
-            stiffness = if (isInteracting) Spring.StiffnessLow else Spring.StiffnessMedium
+            dampingRatio = if (isInteracting) 0.65f else Spring.DampingRatioNoBouncy,
+            stiffness = if (isInteracting) 40f else Spring.StiffnessMedium 
         ),
         label = "orbitRadius"
     )
 
-    val visibilityAlpha by animateFloatAsState(
+    val visibilityAlpha = animateFloatAsState(
         targetValue = if (isInteracting) 1f else 0f,
-        animationSpec = tween(durationMillis = 400),
+        animationSpec = tween(durationMillis = 600, easing = LinearOutSlowInEasing),
         label = "orbitAlpha"
+    )
+
+    val rotationBloom = animateFloatAsState(
+        targetValue = if (isInteracting) 0f else 0.5f,
+        animationSpec = spring(stiffness = Spring.StiffnessVeryLow),
+        label = "rotationBloom"
     )
 
     val settleSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
@@ -88,7 +91,6 @@ fun OrbitCanvas(
     val orbitModifier = Modifier.arcRotaryInput(
         onDelta = { delta ->
             resetInactivityTimer()
-            spinVelocity = delta
             scope.launch {
                 rotationOffset.snapTo(rotationOffset.value + (delta * 0.005f))
             }
@@ -102,71 +104,117 @@ fun OrbitCanvas(
                         targetValue = target,
                         animationSpec = settleSpec
                     )
-                    spinVelocity = 0f
                 }
             }
         }
     )
 
-    val edgePadding = if (config.isScreenRound) 16.dp else 0.dp
+    val edgePadding = if (config.isScreenRound) 12.dp else 0.dp
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .padding(edgePadding)
             .then(orbitModifier)
-            .pointerInput(apps.size) {
+            .pointerInput(count) {
+                val centerX = size.width / 2f
+                val centerY = size.height / 2f
+                
                 detectDragGestures(
-                    onDragStart = { resetInactivityTimer() },
-                    onDrag = { change, dragAmount ->
+                    onDragStart = { 
+                        if (!isInteracting) accumulatedTriggerAngle = 0f
+                    },
+                    onDrag = { change, _ ->
                         change.consume()
-                        resetInactivityTimer()
-                        spinVelocity = dragAmount.x
-                        scope.launch {
-                            rotationOffset.snapTo(rotationOffset.value + (dragAmount.x * 0.005f))
+                        
+                        val prevPos = change.previousPosition
+                        val currPos = change.position
+                        
+                        val prevAngle = atan2(prevPos.y - centerY, prevPos.x - centerX)
+                        val currAngle = atan2(currPos.y - centerY, currPos.x - centerX)
+                        
+                        var delta = (currAngle - prevAngle).toFloat()
+                        if (delta > PI.toFloat()) delta -= (2 * PI).toFloat()
+                        if (delta < -PI.toFloat()) delta += (2 * PI).toFloat()
+                        
+                        if (isInteracting) {
+                            resetInactivityTimer()
+                            scope.launch {
+                                rotationOffset.snapTo(rotationOffset.value + delta)
+                            }
+                        } else {
+                            // "O" Gesture Trigger logic:
+                            // Accumulate absolute angular change. 
+                            // If user sweeps more than 45 degrees (~0.8 rad), trigger the ring.
+                            accumulatedTriggerAngle += abs(delta)
+                            if (accumulatedTriggerAngle > 0.8f) {
+                                resetInactivityTimer()
+                            }
                         }
                     },
-                    onDragEnd = { spinVelocity = 0f }
+                    onDragEnd = {
+                        if (isInteracting && count > 0) {
+                            val step = OrbitLayoutEngine.getAngleStep()
+                            val target = (rotationOffset.value / step).roundToInt() * step
+                            scope.launch {
+                                rotationOffset.animateTo(
+                                    targetValue = target,
+                                    animationSpec = settleSpec
+                                )
+                            }
+                        }
+                    }
                 )
             },
         contentAlignment = Alignment.Center
     ) {
-        CenterClock(isMinimal = isInteracting)
+        // 1. The Clock (Center)
+        Box(
+            modifier = Modifier
+                .size(140.dp)
+                .clickable(
+                    enabled = isInteracting,
+                    onClick = { dismissRing() },
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null 
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            CenterClock(isMinimal = isInteracting)
+        }
 
-        if (visibilityAlpha > 0.01f) {
+        // 2. The App Orbit + Portal
+        if (visibilityAlpha.value > 0.01f) {
             Box(
                 modifier = Modifier.graphicsLayer {
-                    val r = animatedRadius 
-                    val radiusPx = r.toPx()
+                    val rDp = animatedRadius.value
+                    val radiusPx = rDp.toPx()
                     val portalAngle = OrbitLayoutEngine.PORTAL_ANGLE
                     translationX = radiusPx * cos(portalAngle)
                     translationY = radiusPx * sin(portalAngle)
-                    alpha = visibilityAlpha
+                    alpha = visibilityAlpha.value
                 }
             ) {
-                DrawerNode(
-                    spinVelocity = spinVelocity,
-                    collisionTrigger = collisionTrigger,
-                    onClick = onDrawerClick
-                )
+                DrawerNode(onClick = onDrawerClick)
             }
 
             val step = OrbitLayoutEngine.getAngleStep()
             val baseIndexOffset = -(rotationOffset.value / step).roundToInt()
             
             for (i in 0 until OrbitLayoutEngine.SLOTS_PER_RING) {
-                val angle = OrbitLayoutEngine.calculateAppAngle(i, rotationOffset.value)
+                val appIndex = (baseIndexOffset + i) % apps.size.coerceAtLeast(1)
+                val normalizedAppIndex = if (appIndex < 0) appIndex + apps.size else appIndex
                 
-                if (apps.isNotEmpty() && OrbitLayoutEngine.isVisible(angle)) {
-                    val appIndex = (baseIndexOffset + i) % apps.size
-                    val normalizedAppIndex = if (appIndex < 0) appIndex + apps.size else appIndex
-                    
-                    key("${apps[normalizedAppIndex].packageName}_$i") {
+                if (apps.isNotEmpty()) {
+                    val app = apps[normalizedAppIndex]
+                    key("${app.packageName}_$i") {
                         OrbitNodeWrapper(
-                            angle = angle,
-                            app = apps[normalizedAppIndex],
-                            currentRadiusDp = animatedRadius,
-                            alpha = visibilityAlpha,
+                            slotIndex = i,
+                            app = app,
+                            rotationOffset = rotationOffset,
+                            animatedRadius = animatedRadius,
+                            visibilityAlpha = visibilityAlpha,
+                            rotationBloom = rotationBloom.value,
                             onAppClick = onAppClick,
                             density = density.density
                         )
@@ -179,22 +227,29 @@ fun OrbitCanvas(
 
 @Composable
 private fun OrbitNodeWrapper(
-    angle: Float,
+    slotIndex: Int,
     app: InstalledApp,
-    currentRadiusDp: Dp,
-    alpha: Float,
+    rotationOffset: Animatable<Float, *>,
+    animatedRadius: State<Dp>,
+    visibilityAlpha: State<Float>,
+    rotationBloom: Float,
     onAppClick: (InstalledApp) -> Unit,
     density: Float
 ) {
-    val proximity = OrbitLayoutEngine.calculateFocusProximity(angle)
-    val portalProximity = OrbitLayoutEngine.calculatePortalProximity(angle)
-    val isFocused = proximity > 0.8f
+    val angleForVisibility = OrbitLayoutEngine.calculateAppAngle(slotIndex, rotationOffset.value)
+    if (!OrbitLayoutEngine.isVisible(angleForVisibility)) return
 
     Box(
         modifier = Modifier
             .semantics { contentDescription = app.label }
             .graphicsLayer {
-                val radiusPx = currentRadiusDp.toPx()
+                val currentRotation = rotationOffset.value
+                val angle = OrbitLayoutEngine.calculateAppAngle(slotIndex, currentRotation + rotationBloom)
+                val proximity = OrbitLayoutEngine.calculateFocusProximity(angle)
+                val portalProximity = OrbitLayoutEngine.calculatePortalProximity(angle)
+                
+                val radiusPx = animatedRadius.value.toPx()
+                val alphaVal = visibilityAlpha.value
                 
                 var tx = radiusPx * cos(angle)
                 var ty = radiusPx * sin(angle)
@@ -202,7 +257,6 @@ private fun OrbitNodeWrapper(
                 if (portalProximity > 0f) {
                     val portalTx = radiusPx * cos(OrbitLayoutEngine.PORTAL_ANGLE)
                     val portalTy = radiusPx * sin(OrbitLayoutEngine.PORTAL_ANGLE)
-                    
                     tx = lerp(tx, portalTx, portalProximity * 0.5f)
                     ty = lerp(ty, portalTy, portalProximity * 0.5f)
                 }
@@ -213,9 +267,9 @@ private fun OrbitNodeWrapper(
                 val portalDepthScale = 1f - (portalProximity * 0.95f) 
                 val focusScale = lerp(1f, 1.25f, proximity)
                 
-                scaleX = alpha * portalDepthScale * focusScale
-                scaleY = alpha * portalDepthScale * focusScale
-                this.alpha = alpha * (1f - (portalProximity * 0.8f)) * lerp(0.7f, 1.0f, proximity)
+                scaleX = alphaVal * portalDepthScale * focusScale
+                scaleY = alphaVal * portalDepthScale * focusScale
+                this.alpha = alphaVal * (1f - (portalProximity * 0.8f)) * lerp(0.7f, 1.0f, proximity)
                 
                 rotationX = -(translationY / radiusPx) * 15f + (portalProximity * 50f)
                 rotationY = (translationX / radiusPx) * 15f
@@ -225,7 +279,7 @@ private fun OrbitNodeWrapper(
     ) {
         MorphingOrbitNode(
             app = app, 
-            isFocused = isFocused,
+            isFocused = false,
             modifier = Modifier.clickable { onAppClick(app) }
         )
     }
