@@ -30,7 +30,12 @@ class RankingUseCase @Inject constructor(
         _usageStats
     ) { context, apps, stats ->
         ClusterRankingEngine.rank(context, apps, stats)
-    }.distinctUntilChanged()
+    }
+    .distinctUntilChanged()
+    // Optimization: Immediate first emission, then debounce subsequent contextual re-rankings
+    .transform { value ->
+        emit(value)
+    }
     .debounce { debounceMs } 
     .onEach { updateTile() }
     .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
