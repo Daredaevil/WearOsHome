@@ -61,7 +61,9 @@ fun CenterClock(
                 letterSpacing = (-2).sp
             ),
             color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.offset(y = (minimalProgress * -10).dp)
+            modifier = Modifier.offset(y = (minimalProgress * -10).dp),
+            softWrap = false,
+            maxLines = 1
         )
         
         if (minimalProgress < 0.9f) {

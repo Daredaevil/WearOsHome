@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.wear.compose.material3.MaterialTheme
 import com.arcos.launcher.data.model.InstalledApp
 import com.arcos.launcher.ui.arcRotaryInput
@@ -69,7 +70,6 @@ fun OrbitCanvas(
         interactionJob?.cancel()
     }
 
-    // Trigger collision wobble on the drawer
     LaunchedEffect(rotationOffset.value) {
         val step = OrbitLayoutEngine.getAngleStep()
         val activeIndex = ((-rotationOffset.value) / step).roundToInt()
@@ -193,22 +193,7 @@ fun OrbitCanvas(
             },
         contentAlignment = Alignment.Center
     ) {
-        // 1. The Clock (Center)
-        Box(
-            modifier = Modifier
-                .size(140.dp)
-                .clickable(
-                    enabled = isInteracting,
-                    onClick = { dismissRing() },
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null 
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            CenterClock(isMinimal = isInteracting)
-        }
-
-        // 2. The App Orbit
+        // 1. The App Orbit
         if (visibilityAlpha.value > 0.01f) {
             Box(
                 modifier = Modifier.graphicsLayer {
@@ -228,21 +213,18 @@ fun OrbitCanvas(
 
             val step = OrbitLayoutEngine.getAngleStep()
             val currentRotation = rotationOffset.value
-            
-            // Calculate focusAppIndex to center the rendering window on the 12 o'clock spot.
             val focusAppIndex = ( (OrbitLayoutEngine.FOCUS_ANGLE - OrbitLayoutEngine.PORTAL_ANGLE - currentRotation) / step ).roundToInt()
 
-            // Window range ensures the top area (Focus) is always populated.
             for (i in -5..5) {
-                val appIndex = (focusAppIndex + i) % apps.size.coerceAtLeast(1)
-                val normalizedAppIndex = if (appIndex < 0) appIndex + apps.size else appIndex
+                val logicalIndex = (focusAppIndex + i) % apps.size.coerceAtLeast(1)
+                val normalizedIndex = if (logicalIndex < 0) logicalIndex + apps.size else logicalIndex
                 
                 if (apps.isNotEmpty()) {
-                    val app = apps[normalizedAppIndex]
-                    key("${app.packageName}_$i") {
+                    val app = apps[normalizedIndex]
+                    key("slot_${focusAppIndex + i}") {
                         OrbitNodeWrapper(
                             app = app,
-                            appIndex = normalizedAppIndex,
+                            relativeSlotIndex = focusAppIndex + i,
                             rotationOffset = rotationOffset,
                             animatedRadius = animatedRadius,
                             visibilityAlpha = visibilityAlpha,
@@ -254,13 +236,34 @@ fun OrbitCanvas(
                 }
             }
         }
+
+        // 2. The Clock (Top Level)
+        // BUG FIX: Removed fillMaxSize() from the clock dismiss area. 
+        // It now has a fixed 140.dp diameter, leaving the outer app ring free for clicks.
+        Box(
+            modifier = Modifier
+                .size(140.dp) 
+                .zIndex(10f)
+                .clickable(
+                    enabled = isInteracting,
+                    onClick = { dismissRing() },
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null 
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            CenterClock(
+                isMinimal = isInteracting,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
 @Composable
 private fun OrbitNodeWrapper(
     app: InstalledApp,
-    appIndex: Int,
+    relativeSlotIndex: Int,
     rotationOffset: Animatable<Float, *>,
     animatedRadius: State<Dp>,
     visibilityAlpha: State<Float>,
@@ -268,17 +271,16 @@ private fun OrbitNodeWrapper(
     onAppClick: (InstalledApp) -> Unit,
     density: Float
 ) {
+    val step = OrbitLayoutEngine.getAngleStep()
+    val currentRotation = rotationOffset.value
+    val angle = OrbitLayoutEngine.PORTAL_ANGLE + (relativeSlotIndex * step) + currentRotation + rotationBloom
+    val portalProximity = OrbitLayoutEngine.calculatePortalProximity(angle)
+    val isClickable = portalProximity < 0.8f
+
     Box(
         modifier = Modifier
             .semantics { contentDescription = app.label }
             .graphicsLayer {
-                val step = OrbitLayoutEngine.getAngleStep()
-                val currentRotation = rotationOffset.value
-                val angle = OrbitLayoutEngine.PORTAL_ANGLE + (appIndex * step) + currentRotation + rotationBloom
-                
-                val portalProximity = OrbitLayoutEngine.calculatePortalProximity(angle)
-                
-                // NO OVERLAP: Completely cull when reaching the portal's center (6 o'clock)
                 if (portalProximity > 0.98f) {
                     alpha = 0f
                     return@graphicsLayer
@@ -291,7 +293,6 @@ private fun OrbitNodeWrapper(
                 var tx = radiusPx * cos(angle)
                 var ty = radiusPx * sin(angle)
                 
-                // CONVERGENCE: Sinking into the drawer
                 if (portalProximity > 0f) {
                     val portalTx = radiusPx * cos(OrbitLayoutEngine.PORTAL_ANGLE)
                     val portalTy = radiusPx * sin(OrbitLayoutEngine.PORTAL_ANGLE)
@@ -303,7 +304,6 @@ private fun OrbitNodeWrapper(
                 translationX = tx
                 translationY = ty
                 
-                // SINKING: Scaling and Tilting into the Z-axis
                 val sinkFactor = portalProximity.pow(1.2f)
                 val portalDepthScale = (1f - (sinkFactor * 0.98f)).coerceAtLeast(0.01f)
                 val focusScale = lerp(1f, 1.25f, proximity)
@@ -320,7 +320,7 @@ private fun OrbitNodeWrapper(
         MorphingOrbitNode(
             app = app, 
             isFocused = false,
-            modifier = Modifier.clickable { onAppClick(app) }
+            modifier = Modifier.clickable(enabled = isClickable) { onAppClick(app) }
         )
     }
 }
