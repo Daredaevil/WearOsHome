@@ -42,12 +42,18 @@ fun OrbitCanvas(
     val config = LocalConfiguration.current
     val count = apps.size
     
-    // Inactivity State
+    // UI Interaction State
     var isInteracting by remember { mutableStateOf(false) }
     var interactionJob by remember { mutableStateOf<Job?>(null) }
-    
-    // Tracks accumulated angle for the "O" gesture trigger
     var accumulatedTriggerAngle by remember { mutableFloatStateOf(0f) }
+
+    // Physical Momentum Tracking
+    var lastVelocity by remember { mutableFloatStateOf(0f) }
+    var lastEventTime by remember { mutableLongStateOf(0L) }
+    
+    // Local Collision Detection
+    var collisionTrigger by remember { mutableIntStateOf(0) }
+    val lastCollisionIndex = remember { mutableIntStateOf(-1) }
 
     fun resetInactivityTimer() {
         isInteracting = true
@@ -55,14 +61,23 @@ fun OrbitCanvas(
         interactionJob = scope.launch {
             delay(9000) 
             isInteracting = false
-            accumulatedTriggerAngle = 0f
         }
     }
 
     fun dismissRing() {
         isInteracting = false
         interactionJob?.cancel()
-        accumulatedTriggerAngle = 0f
+    }
+
+    // Trigger collision wobble on the drawer
+    LaunchedEffect(rotationOffset.value) {
+        val step = OrbitLayoutEngine.getAngleStep()
+        val activeIndex = ((-rotationOffset.value) / step).roundToInt()
+        
+        if (activeIndex != lastCollisionIndex.intValue) {
+            collisionTrigger++
+            lastCollisionIndex.intValue = activeIndex
+        }
     }
 
     val animatedRadius = animateDpAsState(
@@ -87,12 +102,14 @@ fun OrbitCanvas(
     )
 
     val settleSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    val decaySpec = exponentialDecay<Float>(frictionMultiplier = 1.1f)
 
     val orbitModifier = Modifier.arcRotaryInput(
         onDelta = { delta ->
             resetInactivityTimer()
+            val sensitiveDelta = delta * 0.008f
             scope.launch {
-                rotationOffset.snapTo(rotationOffset.value + (delta * 0.005f))
+                rotationOffset.snapTo(rotationOffset.value + sensitiveDelta)
             }
         },
         onSettle = {
@@ -123,9 +140,14 @@ fun OrbitCanvas(
                 detectDragGestures(
                     onDragStart = { 
                         if (!isInteracting) accumulatedTriggerAngle = 0f
+                        lastVelocity = 0f
+                        lastEventTime = System.currentTimeMillis()
                     },
                     onDrag = { change, _ ->
                         change.consume()
+                        
+                        val now = System.currentTimeMillis()
+                        val dt = (now - lastEventTime).coerceAtLeast(1L)
                         
                         val prevPos = change.previousPosition
                         val currPos = change.position
@@ -137,32 +159,35 @@ fun OrbitCanvas(
                         if (delta > PI.toFloat()) delta -= (2 * PI).toFloat()
                         if (delta < -PI.toFloat()) delta += (2 * PI).toFloat()
                         
+                        val currentVelocity = delta / (dt / 1000f)
+                        lastVelocity = (lastVelocity * 0.2f) + (currentVelocity * 0.8f)
+                        lastEventTime = now
+
                         if (isInteracting) {
                             resetInactivityTimer()
                             scope.launch {
                                 rotationOffset.snapTo(rotationOffset.value + delta)
                             }
                         } else {
-                            // "O" Gesture Trigger logic:
-                            // Accumulate absolute angular change. 
-                            // If user sweeps more than 45 degrees (~0.8 rad), trigger the ring.
                             accumulatedTriggerAngle += abs(delta)
-                            if (accumulatedTriggerAngle > 0.8f) {
+                            if (accumulatedTriggerAngle > 0.35f) {
                                 resetInactivityTimer()
                             }
                         }
                     },
                     onDragEnd = {
                         if (isInteracting && count > 0) {
-                            val step = OrbitLayoutEngine.getAngleStep()
-                            val target = (rotationOffset.value / step).roundToInt() * step
                             scope.launch {
+                                rotationOffset.animateDecay(lastVelocity, decaySpec)
+                                val step = OrbitLayoutEngine.getAngleStep()
+                                val target = (rotationOffset.value / step).roundToInt() * step
                                 rotationOffset.animateTo(
                                     targetValue = target,
                                     animationSpec = settleSpec
                                 )
                             }
                         }
+                        lastVelocity = 0f
                     }
                 )
             },
@@ -183,7 +208,7 @@ fun OrbitCanvas(
             CenterClock(isMinimal = isInteracting)
         }
 
-        // 2. The App Orbit + Portal
+        // 2. The App Orbit
         if (visibilityAlpha.value > 0.01f) {
             Box(
                 modifier = Modifier.graphicsLayer {
@@ -195,22 +220,29 @@ fun OrbitCanvas(
                     alpha = visibilityAlpha.value
                 }
             ) {
-                DrawerNode(onClick = onDrawerClick)
+                DrawerNode(
+                    collisionTrigger = collisionTrigger,
+                    onClick = onDrawerClick
+                )
             }
 
             val step = OrbitLayoutEngine.getAngleStep()
-            val baseIndexOffset = -(rotationOffset.value / step).roundToInt()
+            val currentRotation = rotationOffset.value
             
-            for (i in 0 until OrbitLayoutEngine.SLOTS_PER_RING) {
-                val appIndex = (baseIndexOffset + i) % apps.size.coerceAtLeast(1)
+            // Calculate focusAppIndex to center the rendering window on the 12 o'clock spot.
+            val focusAppIndex = ( (OrbitLayoutEngine.FOCUS_ANGLE - OrbitLayoutEngine.PORTAL_ANGLE - currentRotation) / step ).roundToInt()
+
+            // Window range ensures the top area (Focus) is always populated.
+            for (i in -5..5) {
+                val appIndex = (focusAppIndex + i) % apps.size.coerceAtLeast(1)
                 val normalizedAppIndex = if (appIndex < 0) appIndex + apps.size else appIndex
                 
                 if (apps.isNotEmpty()) {
                     val app = apps[normalizedAppIndex]
                     key("${app.packageName}_$i") {
                         OrbitNodeWrapper(
-                            slotIndex = i,
                             app = app,
+                            appIndex = normalizedAppIndex,
                             rotationOffset = rotationOffset,
                             animatedRadius = animatedRadius,
                             visibilityAlpha = visibilityAlpha,
@@ -227,8 +259,8 @@ fun OrbitCanvas(
 
 @Composable
 private fun OrbitNodeWrapper(
-    slotIndex: Int,
     app: InstalledApp,
+    appIndex: Int,
     rotationOffset: Animatable<Float, *>,
     animatedRadius: State<Dp>,
     visibilityAlpha: State<Float>,
@@ -236,44 +268,52 @@ private fun OrbitNodeWrapper(
     onAppClick: (InstalledApp) -> Unit,
     density: Float
 ) {
-    val angleForVisibility = OrbitLayoutEngine.calculateAppAngle(slotIndex, rotationOffset.value)
-    if (!OrbitLayoutEngine.isVisible(angleForVisibility)) return
-
     Box(
         modifier = Modifier
             .semantics { contentDescription = app.label }
             .graphicsLayer {
+                val step = OrbitLayoutEngine.getAngleStep()
                 val currentRotation = rotationOffset.value
-                val angle = OrbitLayoutEngine.calculateAppAngle(slotIndex, currentRotation + rotationBloom)
-                val proximity = OrbitLayoutEngine.calculateFocusProximity(angle)
+                val angle = OrbitLayoutEngine.PORTAL_ANGLE + (appIndex * step) + currentRotation + rotationBloom
+                
                 val portalProximity = OrbitLayoutEngine.calculatePortalProximity(angle)
                 
+                // NO OVERLAP: Completely cull when reaching the portal's center (6 o'clock)
+                if (portalProximity > 0.98f) {
+                    alpha = 0f
+                    return@graphicsLayer
+                }
+
+                val proximity = OrbitLayoutEngine.calculateFocusProximity(angle)
                 val radiusPx = animatedRadius.value.toPx()
                 val alphaVal = visibilityAlpha.value
                 
                 var tx = radiusPx * cos(angle)
                 var ty = radiusPx * sin(angle)
                 
+                // CONVERGENCE: Sinking into the drawer
                 if (portalProximity > 0f) {
                     val portalTx = radiusPx * cos(OrbitLayoutEngine.PORTAL_ANGLE)
                     val portalTy = radiusPx * sin(OrbitLayoutEngine.PORTAL_ANGLE)
-                    tx = lerp(tx, portalTx, portalProximity * 0.5f)
-                    ty = lerp(ty, portalTy, portalProximity * 0.5f)
+                    val convergenceFactor = portalProximity.pow(1.5f)
+                    tx = lerp(tx, portalTx, convergenceFactor * 0.8f)
+                    ty = lerp(ty, portalTy, convergenceFactor * 0.8f)
                 }
 
                 translationX = tx
                 translationY = ty
                 
-                val portalDepthScale = 1f - (portalProximity * 0.95f) 
+                // SINKING: Scaling and Tilting into the Z-axis
+                val sinkFactor = portalProximity.pow(1.2f)
+                val portalDepthScale = (1f - (sinkFactor * 0.98f)).coerceAtLeast(0.01f)
                 val focusScale = lerp(1f, 1.25f, proximity)
                 
                 scaleX = alphaVal * portalDepthScale * focusScale
                 scaleY = alphaVal * portalDepthScale * focusScale
-                this.alpha = alphaVal * (1f - (portalProximity * 0.8f)) * lerp(0.7f, 1.0f, proximity)
+                this.alpha = alphaVal * (1f - portalProximity).pow(2.5f) * lerp(0.7f, 1.0f, proximity)
                 
-                rotationX = -(translationY / radiusPx) * 15f + (portalProximity * 50f)
+                rotationX = -(translationY / radiusPx) * 15f + (portalProximity.pow(1.5f) * 70f)
                 rotationY = (translationX / radiusPx) * 15f
-                
                 cameraDistance = 12f * density
             }
     ) {

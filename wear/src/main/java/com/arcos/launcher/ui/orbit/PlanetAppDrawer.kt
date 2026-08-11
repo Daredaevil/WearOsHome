@@ -1,7 +1,5 @@
 package com.arcos.launcher.ui.orbit
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -30,18 +28,18 @@ fun PlanetAppDrawer(
     onAppClick: (InstalledApp) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
-    val scrollOffset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
-    
     val config = LocalConfiguration.current
     val density = LocalDensity.current
     val screenWidthPx = with(density) { config.screenWidthDp.dp.toPx() }
+    
+    // PERFORMANCE: High-frequency state read strictly in graphicsLayer
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
 
-    // 1. Tactical Refinement for 4-in-Center + 12-in-Ring
+    // 1. Cubed 4-Column Geometry
     val columns = 4
-    val iconBaseSize = 64.dp // Reduced from 72.dp for better ring fit
-    val spacing = 70.dp 
-    val spacingPx = with(density) { spacing.toPx() }
+    val iconBaseSize = 72.dp 
+    val spacingPx = with(density) { 76.dp.toPx() }
 
     val appPositions = remember(apps) {
         val positions = mutableListOf<Offset>()
@@ -52,7 +50,7 @@ fun PlanetAppDrawer(
             val row = index / columns
             val col = index % columns
             
-            // Grid centered at the 2x2 intersection
+            // Intersection-based centering for 2x2 focus
             val x = (col - 1.5f) * spacingPx
             val y = (row - (rowCount / 2f) + 0.5f) * spacingPx
             
@@ -64,60 +62,55 @@ fun PlanetAppDrawer(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            .pointerInput(apps.size) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
-                    scope.launch {
-                        scrollOffset.snapTo(scrollOffset.value + dragAmount)
-                    }
+                    offsetX += dragAmount.x
+                    offsetY += dragAmount.y
                 }
             },
         contentAlignment = Alignment.Center
     ) {
         appPositions.forEachIndexed { index, basePos ->
             val app = apps[index]
-            val currentPos = basePos + scrollOffset.value
-            
-            // 2. Proximity and Ring Physics
-            val dist = sqrt(currentPos.x * currentPos.x + currentPos.y * currentPos.y)
-            val maxDist = screenWidthPx * 0.7f
-            
-            // Manhattan distance defines the 2x2 focus diamond
-            val manhattanDist = abs(currentPos.x) + abs(currentPos.y)
-            val focusPlateau = spacingPx * 0.7f
-            val focusWeight = (1f - ( (manhattanDist - focusPlateau) / (spacingPx * 1.2f) )).coerceIn(0f, 1f)
-            
-            val proximity = (1f - (dist / maxDist)).coerceIn(0f, 1f)
 
             key(app.packageName) {
                 Box(
                     modifier = Modifier
-                        .offset { 
-                            IntOffset(
-                                currentPos.x.toInt(), 
-                                currentPos.y.toInt()
-                            ) 
-                        }
                         .graphicsLayer {
-                            // 3. Trimmed Scaling
-                            // Focus apps scale to 1.1x (was 1.15), neighbors to 0.5x (was 0.45)
-                            val scale = lerp(0.52f, 1.08f, focusWeight)
+                            // GPU-LEVEL UPDATES: 
+                            // This code runs on the Render Thread. No Compose UI recomposition.
+                            val currX = basePos.x + offsetX
+                            val currY = basePos.y + offsetY
+                            
+                            val dist = sqrt(currX * currX + currY * currY)
+                            val maxDist = screenWidthPx * 0.65f 
+
+                            // CULLING: Optimization for battery and frame-rate
+                            if (dist > maxDist * 1.5f) {
+                                alpha = 0f
+                                return@graphicsLayer
+                            }
+
+                            // 2. Convergent 2x2 logic (OnePlus Style)
+                            val manhattanDist = abs(currX) + abs(currY)
+                            val plateau = spacingPx * 0.7f
+                            val focusWeight = (1f - ((manhattanDist - plateau) / (spacingPx * 1.5f))).coerceIn(0f, 1f)
+                            val proximity = (1f - (dist / maxDist)).coerceIn(0f, 1f)
+
+                            // Pull neighbor icons inward to form the Ring crust
+                            val convergence = lerp(0.85f, 1.0f, focusWeight)
+                            translationX = (currX * convergence)
+                            translationY = (currY * convergence)
+
+                            // Scaling: Center 4 = 1.1x, Outer Ring = 0.5x
+                            val scale = lerp(0.5f, 1.1f, focusWeight * focusWeight)
                             scaleX = scale
                             scaleY = scale
                             
-                            // 4. Aggressive Ring Convergence
-                            // Pull peripheral icons harder toward center to fit all 12 in the "crust"
-                            val convergence = lerp(0.82f, 1.0f, focusWeight)
-                            translationX = (currentPos.x * convergence) - currentPos.x
-                            translationY = (currentPos.y * convergence) - currentPos.y
-
-                            // Fade curve adjusted to reveal corner icons
-                            alpha = (proximity * 2.8f).coerceIn(0f, 1f)
-                            
-                            // Subtle Rolling Perspective
-                            rotationX = -(currentPos.y / maxDist) * 25f
-                            rotationY = (currentPos.x / maxDist) * 25f
-                            
+                            alpha = (proximity * 2.5f).coerceIn(0f, 1f)
+                            rotationX = -(translationY / maxDist) * 30f
+                            rotationY = (translationX / maxDist) * 30f
                             cameraDistance = 12f * density.density
                         }
                         .size(iconBaseSize)

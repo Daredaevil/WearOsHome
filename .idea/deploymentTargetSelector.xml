@@ -15,10 +15,10 @@
       </SelectionState>
       <SelectionState runConfigName="wear">
         <option name="selectionMode" value="DROPDOWN" />
-        <DropdownSelection timestamp="2026-08-10T07:23:04.683434100Z">
+        <DropdownSelection timestamp="2026-08-11T06:01:59.600285500Z">
           <Target type="DEFAULT_BOOT">
             <handle>
-              <DeviceId pluginId="PhysicalDevice" identifier="serial=H631105000013F6Q007R" />
+              <DeviceId pluginId="LocalEmulator" identifier="path=C:\Users\kisho\.android\avd\Wear_OS_XL_Round.avd" />
             </handle>
           </Target>
         </DropdownSelection>

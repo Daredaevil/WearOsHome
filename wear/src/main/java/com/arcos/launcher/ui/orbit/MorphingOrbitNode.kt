@@ -17,7 +17,7 @@ fun MorphingOrbitNode(
     // Reduced base size to ensure the ring doesn't feel overcrowded.
     Box(
         modifier = modifier
-            .size(40.dp),
+            .size(42.dp),
         contentAlignment = Alignment.Center
     ) {
         AppIcon(
