@@ -5,49 +5,22 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.*
 
 object OrbitLayoutEngine {
-    // 12 o'clock position (Top Focus)
+    // 12 o'clock (Focus)
     const val FOCUS_ANGLE = -PI.toFloat() / 2f
     
-    // 6 o'clock position (Portal/Blackhole)
+    // 6 o'clock (Portal)
     const val PORTAL_ANGLE = PI.toFloat() / 2f
     
-    // Number of visual slots for apps (excluding the portal icon)
-    const val SLOTS_PER_RING = 10 
+    // Fixed ring density: exactly 10 slots (36 degrees each)
+    const val SLOTS_PER_RING = 10
     
-    // Radius of the app ring, expanded for clock breathing room
-    val RADIUS: Dp = 92.dp
+    val RADIUS: Dp = 96.dp
     
     fun getAngleStep(): Float = (2 * PI.toFloat()) / SLOTS_PER_RING
 
     /**
-     * Calculates the angle for an app at a specific index, considering rotation.
+     * Normalizes an angle to [-PI, PI]
      */
-    fun calculateAppAngle(index: Int, rotationOffset: Float): Float {
-        return PORTAL_ANGLE + (index.toFloat() * getAngleStep()) + rotationOffset
-    }
-
-    /**
-     * Returns focus proximity (1.0 = top center).
-     */
-    fun calculateFocusProximity(angle: Float): Float {
-        val normalizedAngle = normalizeAngle(angle - FOCUS_ANGLE)
-        val absDist = abs(normalizedAngle)
-        val focusZone = getAngleStep() * 0.8f
-        return (1f - (absDist / focusZone)).coerceIn(0f, 1f)
-    }
-
-    /**
-     * Returns portal proximity (1.0 = exactly at portal).
-     * Expanded to start sinking icons around 4 o'clock and 8 o'clock.
-     */
-    fun calculatePortalProximity(angle: Float): Float {
-        val normalizedAngle = normalizeAngle(angle - PORTAL_ANGLE)
-        val absDist = abs(normalizedAngle)
-        // Sinking zone: ~60 degrees on each side of the portal (1/3 of the circle)
-        val portalZone = PI.toFloat() / 3f
-        return (1f - (absDist / portalZone)).coerceIn(0f, 1f)
-    }
-
     fun normalizeAngle(angle: Float): Float {
         var a = angle % (2 * PI.toFloat())
         if (a > PI.toFloat()) a -= 2 * PI.toFloat()
@@ -56,11 +29,20 @@ object OrbitLayoutEngine {
     }
 
     /**
-     * Apps are hidden only if they are extremely close to the portal's center.
+     * Proximity to 12 o'clock focus.
      */
-    fun isVisible(angle: Float): Boolean {
-        val normalizedAngle = normalizeAngle(angle - PORTAL_ANGLE)
-        // Only hide if within 15 degrees of center to allow for visual collision
-        return abs(normalizedAngle) > (15f * PI.toFloat() / 180f)
+    fun calculateFocusProximity(angle: Float): Float {
+        val normalized = normalizeAngle(angle - FOCUS_ANGLE)
+        val focusZone = getAngleStep() * 0.8f
+        return (1f - (abs(normalized) / focusZone)).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Proximity to 6 o'clock portal.
+     */
+    fun calculatePortalProximity(angle: Float): Float {
+        val normalized = normalizeAngle(angle - PORTAL_ANGLE)
+        val portalZone = PI.toFloat() / 3f // 60 deg reach
+        return (1f - (abs(normalized) / portalZone)).coerceIn(0f, 1f)
     }
 }

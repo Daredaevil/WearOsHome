@@ -8,66 +8,79 @@ import android.hardware.SensorManager
 import com.arcos.launcher.data.model.ClusterContext
 import com.arcos.launcher.data.model.ContextSignal
 import com.arcos.launcher.data.model.DayBucket
-import com.arcos.launcher.ui.util.HardwareDetector
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
 import java.time.LocalTime
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.sqrt
 
 @Singleton
 class ContextSignalManager @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val scope: CoroutineScope,
-    private val hardwareDetector: HardwareDetector
+    private val scope: CoroutineScope
 ) {
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-
-    private val _lightSignal = MutableStateFlow(ContextSignal.AmbientLight(0f))
     
-    val contextFlow: Flow<ClusterContext> = combine(
-        if (hardwareDetector.hasHealthPassiveMonitoring()) ArcPassiveListenerService.movementIntensity else flowOf(0f),
-        _lightSignal,
-        timeOfDayFlow()
-    ) { intensity, light, time ->
-        ClusterContext(ContextSignal.Movement(intensity), light, time)
-    }.stateIn(scope, SharingStarted.WhileSubscribed(5000), ClusterContext())
-
-    private val lightListener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent) {
-            _lightSignal.value = ContextSignal.AmbientLight(event.values[0])
-        }
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-    }
+    private val _movementSignal = MutableStateFlow(ContextSignal.Movement(0f))
+    private val _timeSignal = MutableStateFlow(ContextSignal.TimeOfDay(DayBucket.Morning))
+    
+    private var sensorListener: SensorEventListener? = null
+    private var timeJob: Job? = null
 
     init {
+        // We start by default, but lifecycle will be managed via start/stop calls from AmbientController
         start()
     }
 
     fun start() {
-        val lightSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT)
-        if (lightSensor != null) {
-            sensorManager.registerListener(lightListener, lightSensor, SensorManager.SENSOR_DELAY_NORMAL)
+        if (sensorListener != null) return
+        
+        sensorListener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val x = event.values[0]
+                val y = event.values[1]
+                val z = event.values[2]
+                val gravity = 9.8f
+                val accel = sqrt(x*x + y*y + z*z) - gravity
+                _movementSignal.value = ContextSignal.Movement(accel.coerceIn(0f, 1f))
+            }
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        
+        val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (accelerometer != null) {
+            sensorManager.registerListener(sensorListener, accelerometer, SensorManager.SENSOR_DELAY_UI)
+        }
+
+        timeJob?.cancel()
+        timeJob = scope.launch {
+            while (true) {
+                val hour = LocalTime.now().hour
+                val bucket = when (hour) {
+                    in 5..11 -> DayBucket.Morning
+                    in 12..16 -> DayBucket.Afternoon
+                    in 17..21 -> DayBucket.Evening
+                    else -> DayBucket.Night
+                }
+                _timeSignal.value = ContextSignal.TimeOfDay(bucket)
+                delay(60000)
+            }
         }
     }
 
     fun stop() {
-        sensorManager.unregisterListener(lightListener)
+        sensorListener?.let { sensorManager.unregisterListener(it) }
+        sensorListener = null
+        timeJob?.cancel()
+        timeJob = null
     }
 
-    private fun timeOfDayFlow(): Flow<ContextSignal.TimeOfDay> = flow {
-        while (true) {
-            val now = LocalTime.now()
-            val bucket = when (now.hour) {
-                in 6..11 -> DayBucket.Morning
-                in 12..17 -> DayBucket.Afternoon
-                in 18..21 -> DayBucket.Evening
-                else -> DayBucket.Night
-            }
-            emit(ContextSignal.TimeOfDay(bucket))
-            delay(60_000)
-        }
-    }
+    val contextFlow: StateFlow<ClusterContext> = combine(_movementSignal, _timeSignal) { move, time ->
+        ClusterContext(movement = move, timeOfDay = time)
+    }.stateIn(scope, SharingStarted.Eagerly, ClusterContext())
 }

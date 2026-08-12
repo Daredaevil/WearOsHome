@@ -21,7 +21,8 @@ class RankingUseCase @Inject constructor(
 ) {
     private val _usageStats = MutableStateFlow<Map<String, Int>>(emptyMap())
 
-    var debounceMs: Long = 8000
+    // Increase debounce to reduce background re-ranking churn
+    var debounceMs: Long = 15000
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     val rankedApps: Flow<List<InstalledApp>> = combine(
@@ -32,13 +33,11 @@ class RankingUseCase @Inject constructor(
         ClusterRankingEngine.rank(context, apps, stats)
     }
     .distinctUntilChanged()
-    // Optimization: Immediate first emission, then debounce subsequent contextual re-rankings
-    .transform { value ->
-        emit(value)
-    }
     .debounce { debounceMs } 
     .onEach { updateTile() }
-    .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
+    // SharingStarted.WhileSubscribed ensures the pipeline STOPS when no UI is visible.
+    // This is critical for battery life.
+    .stateIn(scope, SharingStarted.WhileSubscribed(1000), emptyList())
 
     private fun updateTile() {
         TileService.getUpdater(context).requestUpdate(ArcOrbitTileService::class.java)

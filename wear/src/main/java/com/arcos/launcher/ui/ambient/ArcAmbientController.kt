@@ -29,13 +29,13 @@ class ArcAmbientController(
             _isLowBitAmbient.value = ambientDetails.deviceHasLowBitAmbient
             _doBurnInProtection.value = ambientDetails.burnInProtectionRequired
             
-            // Battery Safeguard: Unregister sensor listeners
+            // Battery Optimization: Kill sensors during AOD
             contextSignalManager.stop()
         }
 
         override fun onExitAmbient() {
             _isAmbient.value = false
-            // Restore listeners
+            // Restore sensors
             contextSignalManager.start()
         }
 
